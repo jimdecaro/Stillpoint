@@ -1,0 +1,10 @@
+{
+  "id": "stillpoint",
+  "name": "Stillpoint",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "Speed-read the current note with a center-anchored RSVP player.",
+  "author": "jimdecaro",
+  "authorUrl": "https://github.com/jimdecaro",
+  "isDesktopOnly": false
+}
