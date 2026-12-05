@@ -12,7 +12,7 @@ Try it on this sentence, then on a longer one such as *electroencephalograph*. T
 
 ## How to use Stillpoint
 
-- Open a \`.md\` file, or drop one anywhere on this page.
+- Open a \`.md\` or \`.epub\` file, or drop one anywhere on this page.
 - Paste raw Markdown if the text is already on your clipboard.
 - Click any word in the page to move the reading position there.
 - Press **Play** and read in the pop-up. \`Space\` pauses. Arrows step and change speed.

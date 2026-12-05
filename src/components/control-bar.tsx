@@ -26,6 +26,8 @@ type ControlBarProps = {
   onWpm: (wpm: number) => void;
   headingColor: string;
   onHeadingColor: (id: string) => void;
+  progressLabel?: string;
+  ended?: boolean;
 };
 
 export function ControlBar({
@@ -38,15 +40,22 @@ export function ControlBar({
   onWpm,
   headingColor,
   onHeadingColor,
+  progressLabel,
+  ended,
 }: ControlBarProps) {
   const total = words.length;
-  const atEnd = total > 1 && position >= total - 1;
+  const atEnd = ended ?? (total > 1 && position >= total - 1);
   const current = words[position]?.text ?? "Nothing to read";
   const remaining = formatClock(remainingMs(words, position, wpm, smart));
 
   return (
     <div className="z-20 shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       <div className="mx-auto max-w-3xl rounded-2xl border bg-card/95 p-3 shadow-lg backdrop-blur sm:p-4">
+        {progressLabel ? (
+          <p data-testid="control-book-progress" className="mb-2 text-sm text-muted-foreground">
+            {progressLabel}
+          </p>
+        ) : null}
         <div className="flex flex-wrap items-center gap-3">
           <Button
             type="button"

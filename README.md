@@ -37,7 +37,8 @@ npm run verify:standalone
 
 ## Reading
 
-- Open a `.md`, `.markdown`, or `.txt` file, drop one on the page, or paste Markdown.
+- Open a `.md`, `.markdown`, `.txt`, or `.epub` file, drop one on the page, or paste Markdown.
+- An EPUB plays as soon as the first chapter is ready. Chapter list, rewind, and forward cross chapter boundaries. The place in each book is remembered in this browser.
 - The built-in sample loads on a first visit so you can try the player immediately.
 - Click a word in the page to move the reading position. The current word is highlighted when playback is paused.
 - Play opens the speed-reading pop-up. Speed runs from 150 to 1000 words per minute and starts at 300.
