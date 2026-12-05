@@ -3,24 +3,33 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { Moon, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ChapterMenu, type ChapterMenuEntry } from "@/components/chapter-menu";
 import { ControlBar } from "@/components/control-bar";
 import { DocumentView } from "@/components/document-view";
 import { PasteDialog } from "@/components/paste-dialog";
 import { RsvpModal } from "@/components/rsvp-modal";
 import {
-  clampIndex,
-  clampWpm,
-  wordDelayMs,
-} from "@/lib/playback";
+  EPUB_BYTE_LIMIT,
+  TEXT_BYTE_LIMIT,
+  classifyFile,
+  unsupportedMessage,
+} from "@/lib/formats/classify";
+import { useBookSession } from "@/lib/formats/use-book-session";
+import { ProtectedBookError } from "@/lib/formats/types";
+import { clampIndex, clampWpm, wordDelayMs } from "@/lib/playback";
 import { SAMPLE_MARKDOWN, SAMPLE_NAME } from "@/lib/sample";
 import { loadSnapshot, saveSnapshot, type Theme } from "@/lib/storage";
-import { documentTitle, tokenizeMarkdown } from "@/lib/tokenize";
+import { documentTitle, tokenizeMarkdown, type DocumentModel } from "@/lib/tokenize";
+
+const EMPTY_MODEL: DocumentModel = { blocks: [], words: [] };
 
 export function ReaderApp() {
   const initial = useMemo(() => loadSnapshot(), []);
+  const session = useBookSession();
+  const book = session.book;
   const [markdown, setMarkdown] = useState(initial.markdown);
   const [name, setName] = useState(initial.name);
-  const [index, setIndex] = useState(initial.index);
+  const [markdownIndex, setMarkdownIndex] = useState(initial.index);
   const [wpm, setWpm] = useState(initial.wpm);
   const [smart, setSmart] = useState(initial.smart);
   const [theme, setTheme] = useState<Theme>(initial.theme);
@@ -34,10 +43,43 @@ export function ReaderApp() {
   const dragDepth = useRef(0);
   const positionRef = useRef(0);
   const skipCloseScroll = useRef(true);
+  const markdownPlace = useRef({
+    markdown: initial.markdown,
+    name: initial.name,
+    index: initial.index,
+  });
+  const stepRef = useRef(session.step);
+  const sentenceRef = useRef(session.sentence);
+  const setBookWordRef = useRef(session.setWord);
+  const goToRef = useRef(session.goTo);
+  const bookRef = useRef(book);
 
-  const model = useMemo(() => tokenizeMarkdown(markdown), [markdown]);
-  const position = clampIndex(index, model.words.length);
-  const title = documentTitle(model, name);
+  useEffect(() => {
+    stepRef.current = session.step;
+    sentenceRef.current = session.sentence;
+    setBookWordRef.current = session.setWord;
+    goToRef.current = session.goTo;
+    bookRef.current = book;
+  });
+
+  const markdownModel = useMemo(() => tokenizeMarkdown(markdown), [markdown]);
+  const model = book ? (session.model ?? EMPTY_MODEL) : markdownModel;
+  const position = book ? session.word : clampIndex(markdownIndex, markdownModel.words.length);
+  const title = documentTitle(markdownModel, name);
+  const hasMore = Boolean(book && session.chapterIndex < book.chapters.length - 1);
+  const ended = book
+    ? !hasMore && model.words.length > 0 && position >= model.words.length - 1
+    : model.words.length > 1 && position >= model.words.length - 1;
+  const progressLabel = book ? `${session.chapterTitle} · ${session.percent}%` : undefined;
+  const chapterEntries: ChapterMenuEntry[] = book
+    ? book.toc.map((entry, index) => ({
+        key: `${index}-${entry.chapter}-${entry.fragment ?? ""}`,
+        title: entry.title,
+        depth: entry.depth,
+        chapter: entry.chapter,
+        fragment: entry.fragment,
+      }))
+    : [];
 
   useEffect(() => {
     positionRef.current = position;
@@ -48,11 +90,26 @@ export function ReaderApp() {
   }, [theme]);
 
   useEffect(() => {
-    if (playing) return;
-    saveSnapshot({ markdown, name, index: position, wpm, smart, theme, headingColor });
-  }, [markdown, name, position, wpm, smart, theme, headingColor, playing]);
+    if (!book) return;
+    saveSnapshot({
+      markdown: markdownPlace.current.markdown,
+      name: markdownPlace.current.name,
+      index: markdownPlace.current.index,
+      wpm,
+      smart,
+      theme,
+      headingColor,
+    });
+  }, [book, wpm, smart, theme, headingColor]);
 
   useEffect(() => {
+    if (book || playing) return;
+    markdownPlace.current = { markdown, name, index: position };
+    saveSnapshot({ markdown, name, index: position, wpm, smart, theme, headingColor });
+  }, [book, playing, markdown, name, position, wpm, smart, theme, headingColor]);
+
+  useEffect(() => {
+    if (book) return;
     saveSnapshot({
       markdown,
       name,
@@ -62,9 +119,10 @@ export function ReaderApp() {
       theme,
       headingColor,
     });
-  }, [wpm, markdown, name, smart, theme, headingColor]);
+  }, [book, wpm, markdown, name, smart, theme, headingColor]);
 
   useEffect(() => {
+    if (book) return;
     const save = () => {
       saveSnapshot({
         markdown,
@@ -78,20 +136,42 @@ export function ReaderApp() {
     };
     window.addEventListener("pagehide", save);
     return () => window.removeEventListener("pagehide", save);
-  }, [markdown, name, wpm, smart, theme, headingColor]);
+  }, [book, markdown, name, wpm, smart, theme, headingColor]);
 
   useEffect(() => {
     if (!playing || !modalOpen) return;
+    if (book && (session.loading || session.opening)) return;
     const words = model.words;
-    if (words.length === 0 || position >= words.length - 1) return;
+    if (words.length === 0) return;
+    const more = Boolean(book && session.chapterIndex < book.chapters.length - 1);
+    if (position >= words.length - 1) {
+      if (!more) return;
+      const delay = wordDelayMs(words[position], wpm, smart);
+      const timer = window.setTimeout(() => {
+        void stepRef.current(1);
+      }, delay);
+      return () => window.clearTimeout(timer);
+    }
     const delay = wordDelayMs(words[position], wpm, smart);
     const timer = window.setTimeout(() => {
       const next = position + 1;
-      setIndex(next);
-      if (next >= words.length - 1) setPlaying(false);
+      if (book) setBookWordRef.current(next);
+      else setMarkdownIndex(next);
+      if (next >= words.length - 1 && !more) setPlaying(false);
     }, delay);
     return () => window.clearTimeout(timer);
-  }, [playing, modalOpen, position, wpm, smart, model.words]);
+  }, [
+    playing,
+    modalOpen,
+    position,
+    wpm,
+    smart,
+    model.words,
+    book,
+    session.chapterIndex,
+    session.loading,
+    session.opening,
+  ]);
 
   useEffect(() => {
     const scrollToWord = (behavior: ScrollBehavior) => {
@@ -112,26 +192,53 @@ export function ReaderApp() {
   }, [modalOpen]);
 
   function loadDocument(text: string, sourceName: string) {
+    session.clear();
     setMarkdown(text);
     setName(sourceName);
-    setIndex(0);
+    setMarkdownIndex(0);
     setPlaying(false);
     setModalOpen(false);
     setError(null);
   }
 
-  function loadFile(file: File) {
-    const lower = file.name.toLowerCase();
-    const allowed =
-      lower.endsWith(".md") ||
-      lower.endsWith(".markdown") ||
-      lower.endsWith(".txt") ||
-      file.type.startsWith("text/");
-    if (!allowed) {
-      setError("Open a .md, .markdown, or .txt file.");
+  async function loadFile(file: File) {
+    const kind = classifyFile(file);
+    if (kind === "unsupported") {
+      setError(unsupportedMessage(file.name));
       return;
     }
-    if (file.size > 1_500_000) {
+    if (kind === "unknown") {
+      setError("Open a .md, .markdown, .txt, or .epub file.");
+      return;
+    }
+    if (kind === "epub") {
+      if (file.size > EPUB_BYTE_LIMIT) {
+        setError("That book is too large to open here.");
+        return;
+      }
+      setError(null);
+      setPlaying(false);
+      setModalOpen(false);
+      try {
+        const data = await file.arrayBuffer();
+        const opened = await session.open({ name: file.name, type: file.type }, data);
+        if (!opened) return;
+        setName(opened.book.title);
+        const count = opened.loaded.model.words.length;
+        const continues = opened.chapter < opened.book.chapters.length - 1;
+        setModalOpen(true);
+        setPlaying(count > 1 || (count === 1 && continues));
+      } catch (caught) {
+        setError(
+          caught instanceof ProtectedBookError
+            ? caught.message
+            : "That EPUB couldn't be opened. The file may be damaged.",
+        );
+      }
+      return;
+    }
+
+    if (file.size > TEXT_BYTE_LIMIT) {
       setError("That file is too large to read here.");
       return;
     }
@@ -143,21 +250,38 @@ export function ReaderApp() {
   }
 
   function play() {
-    if (model.words.length === 0) return;
-    if (model.words.length === 1) {
-      setIndex(0);
+    const words = model.words;
+    const more = Boolean(book && session.chapterIndex < book.chapters.length - 1);
+    if (words.length === 0) {
+      if (more) void stepRef.current(1);
+      return;
+    }
+    if (words.length === 1 && !more) {
+      if (book) session.setWord(0);
+      else setMarkdownIndex(0);
       setModalOpen(true);
       setPlaying(false);
       return;
     }
-    if (position >= model.words.length - 1) setIndex(0);
+    if (!more && position >= words.length - 1) {
+      if (book) void goToRef.current(0, 0);
+      else setMarkdownIndex(0);
+    }
     setModalOpen(true);
     setPlaying(true);
   }
 
   function seek(next: number) {
+    if (book) {
+      const clamped = clampIndex(next, model.words.length);
+      session.setWord(clamped);
+      if (!hasMore && model.words.length > 0 && clamped >= model.words.length - 1) {
+        setPlaying(false);
+      }
+      return;
+    }
     const clamped = clampIndex(next, model.words.length);
-    setIndex(clamped);
+    setMarkdownIndex(clamped);
     if (clamped >= model.words.length - 1) setPlaying(false);
   }
 
@@ -174,9 +298,36 @@ export function ReaderApp() {
     setModalOpen(false);
   }
 
+  async function transport(action: "word" | "chunk" | "sentence", direction: -1 | 1) {
+    const current = bookRef.current;
+    if (!current) return;
+    const place =
+      action === "sentence"
+        ? await sentenceRef.current(direction)
+        : await stepRef.current(action === "chunk" ? direction * 10 : direction);
+    const latest = bookRef.current;
+    if (!place || !latest) return;
+    const more = place.chapter < latest.chapters.length - 1;
+    const count = place.loaded.model.words.length;
+    if (!more && count > 0 && place.word >= count - 1) setPlaying(false);
+  }
+
+  function chooseChapter(entry: ChapterMenuEntry) {
+    void goToRef.current(entry.chapter, entry.fragment ? { anchor: entry.fragment } : 0);
+  }
+
   function hasFiles(event: DragEvent) {
     return Array.from(event.dataTransfer.types).includes("Files");
   }
+
+  const chapterMenu = book ? (
+    <ChapterMenu
+      entries={chapterEntries}
+      activeIndex={session.activeToc}
+      onSelect={chooseChapter}
+      variant="dropdown"
+    />
+  ) : null;
 
   return (
     <div
@@ -202,7 +353,7 @@ export function ReaderApp() {
         dragDepth.current = 0;
         setDragging(false);
         const file = event.dataTransfer.files?.[0];
-        if (file) loadFile(file);
+        if (file) void loadFile(file);
       }}
     >
       <header className="z-30 shrink-0 border-b bg-background/85 backdrop-blur">
@@ -214,8 +365,13 @@ export function ReaderApp() {
               </span>
               <p className="font-semibold tracking-tight">Stillpoint</p>
             </div>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">
-              {title} · {name} · {model.words.length.toLocaleString()} words
+            <p
+              className="mt-0.5 truncate text-xs text-muted-foreground"
+              data-testid={book ? "book-progress" : undefined}
+            >
+              {book
+                ? `${book.title} · ${progressLabel}`
+                : `${title} · ${name} · ${model.words.length.toLocaleString()} words`}
             </p>
           </div>
           <div className="flex items-center gap-1">
@@ -235,6 +391,7 @@ export function ReaderApp() {
             >
               Open
             </Button>
+            {chapterMenu}
             <Button
               type="button"
               variant="outline"
@@ -259,14 +416,20 @@ export function ReaderApp() {
       <input
         ref={fileRef}
         type="file"
-        accept=".md,.markdown,.txt,text/markdown,text/plain"
+        accept=".md,.markdown,.txt,.epub,text/markdown,text/plain,application/epub+zip"
         className="hidden"
         onChange={(event) => {
           const file = event.target.files?.[0];
-          if (file) loadFile(file);
+          if (file) void loadFile(file);
           event.target.value = "";
         }}
       />
+
+      {session.opening || (book && session.loading) ? (
+        <p role="status" className="mx-auto w-full max-w-3xl px-4 pt-3 text-sm text-muted-foreground">
+          {session.opening ? "Opening book…" : "Loading chapter…"}
+        </p>
+      ) : null}
 
       {error && (
         <div
@@ -291,29 +454,40 @@ export function ReaderApp() {
           activeId={playing ? -1 : position}
           onSeek={seek}
           empty={
-            <div className="mx-auto max-w-md py-16 text-center">
-              <h2 className="font-display text-3xl font-semibold tracking-tight">
-                Nothing on the page
-              </h2>
-              <p className="mt-3 text-muted-foreground">
-                Open a Markdown file, paste text, or load the sample to try the reader.
-              </p>
-              <div className="mt-6 flex flex-wrap justify-center gap-2">
-                <Button type="button" onClick={() => fileRef.current?.click()}>
-                  Open
-                </Button>
-                <Button type="button" variant="outline" onClick={() => setPasteOpen(true)}>
-                  Paste
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => loadDocument(SAMPLE_MARKDOWN, SAMPLE_NAME)}
-                >
-                  Sample
-                </Button>
+            book ? (
+              <div className="mx-auto max-w-md py-16 text-center">
+                <h2 className="font-display text-3xl font-semibold tracking-tight">
+                  Nothing to read in this chapter
+                </h2>
+                <p className="mt-3 text-muted-foreground">
+                  Pick another chapter, or press Play to move on.
+                </p>
               </div>
-            </div>
+            ) : (
+              <div className="mx-auto max-w-md py-16 text-center">
+                <h2 className="font-display text-3xl font-semibold tracking-tight">
+                  Nothing on the page
+                </h2>
+                <p className="mt-3 text-muted-foreground">
+                  Open a Markdown or EPUB file, paste text, or load the sample to try the reader.
+                </p>
+                <div className="mt-6 flex flex-wrap justify-center gap-2">
+                  <Button type="button" onClick={() => fileRef.current?.click()}>
+                    Open
+                  </Button>
+                  <Button type="button" variant="outline" onClick={() => setPasteOpen(true)}>
+                    Paste
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => loadDocument(SAMPLE_MARKDOWN, SAMPLE_NAME)}
+                  >
+                    Sample
+                  </Button>
+                </div>
+              </div>
+            )
           }
         />
       </main>
@@ -328,6 +502,8 @@ export function ReaderApp() {
         onWpm={(next) => setWpm(clampWpm(next))}
         headingColor={headingColor}
         onHeadingColor={setHeadingColor}
+        progressLabel={progressLabel}
+        ended={ended}
       />
 
       <RsvpModal
@@ -346,6 +522,23 @@ export function ReaderApp() {
         onSmart={setSmart}
         headingColor={headingColor}
         onHeadingColor={setHeadingColor}
+        hasMore={hasMore}
+        progressLabel={progressLabel}
+        endMessage={
+          book ? "End of the book. Play starts again from the first word." : undefined
+        }
+        chapterMenu={
+          book ? (
+            <ChapterMenu
+              entries={chapterEntries}
+              activeIndex={session.activeToc}
+              onSelect={chooseChapter}
+              variant="inline"
+              testId="rsvp-chapter-menu"
+            />
+          ) : null
+        }
+        onTransport={book ? (action, direction) => void transport(action, direction) : undefined}
       />
 
       <PasteDialog
@@ -357,8 +550,8 @@ export function ReaderApp() {
       {dragging && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-background/80 p-6 backdrop-blur-sm">
           <div className="rounded-2xl border-2 border-dashed border-pivot px-10 py-8 text-center">
-            <p className="font-display text-2xl">Drop a Markdown file</p>
-            <p className="mt-2 text-sm text-muted-foreground">.md, .markdown, or .txt</p>
+            <p className="font-display text-2xl">Drop a Markdown or EPUB file</p>
+            <p className="mt-2 text-sm text-muted-foreground">.md, .markdown, .txt, or .epub</p>
           </div>
         </div>
       )}

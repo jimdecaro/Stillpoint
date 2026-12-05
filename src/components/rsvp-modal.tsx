@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useCallback, useEffect, type ReactNode } from "react";
 import { Pause, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -43,6 +43,11 @@ type RsvpModalProps = {
   onSmart: (smart: boolean) => void;
   headingColor: string;
   onHeadingColor: (id: string) => void;
+  hasMore?: boolean;
+  progressLabel?: string;
+  endMessage?: string;
+  chapterMenu?: ReactNode;
+  onTransport?: (action: "word" | "chunk" | "sentence", direction: -1 | 1) => void;
 };
 
 export function RsvpModal({
@@ -59,11 +64,38 @@ export function RsvpModal({
   onSmart,
   headingColor,
   onHeadingColor,
+  hasMore = false,
+  progressLabel,
+  endMessage,
+  chapterMenu,
+  onTransport,
 }: RsvpModalProps) {
   const word = words[position];
   const total = words.length;
-  const atEnd = total > 1 && position >= total - 1;
+  const atEnd = !hasMore && total > 1 && position >= total - 1;
   const remaining = formatClock(remainingMs(words, position, wpm, smart));
+  const countLabel =
+    total === 0
+      ? "0 / 0"
+      : `${(position + 1).toLocaleString()} / ${total.toLocaleString()}`;
+
+  const move = useCallback(
+    (action: "word" | "chunk" | "sentence", direction: -1 | 1) => {
+      if (onTransport) {
+        onTransport(action, direction);
+        return;
+      }
+      if (action === "sentence") {
+        onSeek(
+          direction < 0 ? rewindSentence(words, position) : forwardSentence(words, position),
+        );
+        return;
+      }
+      const amount = action === "chunk" ? 10 : 1;
+      onSeek(shiftIndex(position, direction * amount, words.length));
+    },
+    [onSeek, onTransport, position, words],
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -101,15 +133,11 @@ export function RsvpModal({
         event.stopPropagation();
         const direction = event.key === "ArrowLeft" ? -1 : 1;
         if (event.shiftKey) {
-          onSeek(
-            direction < 0
-              ? rewindSentence(words, position)
-              : forwardSentence(words, position),
-          );
+          move("sentence", direction);
         } else if (event.altKey || event.metaKey) {
-          onSeek(shiftIndex(position, direction * 10, words.length));
+          move("chunk", direction);
         } else {
-          onSeek(shiftIndex(position, direction, words.length));
+          move("word", direction);
         }
         return;
       }
@@ -124,7 +152,7 @@ export function RsvpModal({
 
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onSeek, onToggle, onWpm, position, wpm, words]);
+  }, [move, open, onToggle, onWpm, wpm]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -160,9 +188,7 @@ export function RsvpModal({
               <div>
                 <div className="mb-2 flex items-baseline justify-between gap-3 text-sm">
                   <p className="text-muted-foreground tabular-nums" data-testid="rsvp-progress">
-                    {total === 0
-                      ? "0 / 0"
-                      : `${(position + 1).toLocaleString()} / ${total.toLocaleString()}`}
+                    {progressLabel ? `${progressLabel} · ${countLabel}` : countLabel}
                   </p>
                   <p className="tabular-nums text-muted-foreground">{remaining} left</p>
                 </div>
@@ -177,27 +203,29 @@ export function RsvpModal({
                 />
                 <p className="mt-2 h-10 text-center text-sm leading-5 text-muted-foreground">
                   {atEnd && !playing
-                    ? "End of the document. Play starts again from the first word."
+                    ? (endMessage ??
+                      "End of the document. Play starts again from the first word.")
                     : ""}
                 </p>
               </div>
 
+              {chapterMenu}
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Transport
                   label="Back one sentence"
-                  onClick={() => onSeek(rewindSentence(words, position))}
+                  onClick={() => move("sentence", -1)}
                 >
                   − sent
                 </Transport>
                 <Transport
                   label="Back 10 words"
-                  onClick={() => onSeek(shiftIndex(position, -10, total))}
+                  onClick={() => move("chunk", -1)}
                 >
                   −10
                 </Transport>
                 <Transport
                   label="Back one word"
-                  onClick={() => onSeek(shiftIndex(position, -1, total))}
+                  onClick={() => move("word", -1)}
                 >
                   −1
                 </Transport>
@@ -215,19 +243,19 @@ export function RsvpModal({
                 </Button>
                 <Transport
                   label="Forward one word"
-                  onClick={() => onSeek(shiftIndex(position, 1, total))}
+                  onClick={() => move("word", 1)}
                 >
                   +1
                 </Transport>
                 <Transport
                   label="Forward 10 words"
-                  onClick={() => onSeek(shiftIndex(position, 10, total))}
+                  onClick={() => move("chunk", 1)}
                 >
                   +10
                 </Transport>
                 <Transport
                   label="Forward one sentence"
-                  onClick={() => onSeek(forwardSentence(words, position))}
+                  onClick={() => move("sentence", 1)}
                 >
                   + sent
                 </Transport>
